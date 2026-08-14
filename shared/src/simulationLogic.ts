@@ -1,24 +1,4 @@
-import { HouseConfig } from "@/houses/types";
-
-export type HouseState = {
-  hour: number; // 0-24, decimal (9.5 = 9:30am)
-  soc: number; // battery percentage
-  cloud: number; // 0.3 (heavy cloud) to 1.0 (clear)
-  on: Set<string>; // appliance ids currently switched on
-  cutoff: boolean; // is the controller currently protecting the battery?
-};
-
-export type Reading = {
-  hour: number;
-  panelW: number;
-  loadW: number;
-  netW: number;
-  soc: number;
-  storedWh: number;
-  curtailedWh: number;
-  cutoff: boolean;
-  cloud: number;
-};
+import type { HouseConfig, HouseState, Reading } from "./types";
 
 export const PANEL_DERATE = 0.8;
 export const SIM_MINUTES_PER_TICK = 10; // how much sim-time one tick advances
@@ -90,13 +70,15 @@ export function tick(house: HouseConfig, state: HouseState): { state: HouseState
       cloud,
       on: state.on,
       cutoff,
+      seq: state.seq++,
     },
     reading: {
+      houseId: house.id,
       hour: (state.hour + hoursElapsed) % 24,
       panelW,
       loadW,
       netW,
-      soc,
+      soc: Math.round(soc),
       storedWh: energyWh,
       curtailedWh: excessWh,
       cutoff,

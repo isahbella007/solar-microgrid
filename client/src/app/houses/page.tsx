@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import HouseList from "@/houses/HouseList";
-import { houses } from "@/houses/config";
+import { houses } from "@solar-microgrid/shared";
 
 export const metadata: Metadata = {
   title: "Houses · Microgrid Solar",

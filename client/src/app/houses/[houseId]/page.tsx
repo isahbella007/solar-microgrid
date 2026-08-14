@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import HouseView from "@/houses/HouseView";
-import { getHouseById, houses } from "@/houses/config";
+import { getHouseById, houses } from "@solar-microgrid/shared";
 
 export function generateStaticParams() {
   return houses.map((house) => ({ houseId: house.id }));

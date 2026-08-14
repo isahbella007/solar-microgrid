@@ -8,7 +8,7 @@ import CardContent from "@mui/material/CardContent";
 import Chip from "@mui/material/Chip";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
-import type { HouseConfig } from "./types";
+import type { HouseConfig } from "@solar-microgrid/shared";
 
 export default function HouseList({ houses }: { houses: HouseConfig[] }) {
   return (

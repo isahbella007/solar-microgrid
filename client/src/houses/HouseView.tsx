@@ -1,16 +1,23 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import mqtt from "mqtt";
 import Box from "@mui/material/Box";
 import ButtonBase from "@mui/material/ButtonBase";
 import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
-import { styled } from "@mui/material/styles";
-import { clock, tick, type HouseState, type Reading } from "@/util/simulate";
-import type { HouseConfig } from "./types";
+import { keyframes, styled } from "@mui/material/styles";
+import { clock, type CommandPayload, type HouseConfig, type TelemetryPayload } from "@solar-microgrid/shared";
 
-const TICK_MS = 1000;
+const MQTT_WS_URL = process.env.NEXT_PUBLIC_MQTT_WS_URL ?? "ws://localhost:8888";
+// server publishes telemetry every 1s — a few missed ticks in a row means disconnected
+const OFFLINE_THRESHOLD_MS = 3000;
+
+const blink = keyframes`
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+`;
 
 const colors = {
   wall: "#AEB8A9",
@@ -79,47 +86,63 @@ export default function HouseView({ house }: { house: HouseConfig }) {
   const { spec, rooms } = house;
 
   const [on, setOn] = useState(() => new Set(house.initialOn ?? []));
-  const [reading, setReading] = useState<Reading | null>(null);
+  const [reading, setReading] = useState<TelemetryPayload | null>(null);
   const soc = reading?.soc ?? house.initialSoc ?? 70;
 
-  // `on` lives in React state so switches flip instantly on click. The
-  // interval below reads this ref instead of `on` directly so it always
-  // sees the latest value without needing to be torn down and restarted
-  // (and re-created) every time a switch is toggled.
-  const onRef = useRef(on);
-  onRef.current = on;
+  // House state is owned by the server's HouseSimulator now — this ref just
+  // holds the live MQTT connection so `toggle` can publish to it.
+  const clientRef = useRef<mqtt.MqttClient | null>(null);
 
-  // Everything tick() needs *besides* `on` — hidden from the UI, only
-  // ever touched inside the interval.
-  const engineRef = useRef<HouseState>({
-    hour: house.initialHour ?? 9.5,
-    soc: house.initialSoc ?? 70,
-    cloud: 1,
-    on: new Set(),
-    cutoff: false,
-  });
+  // Tracks when telemetry last arrived, independent of React state, so the
+  // staleness poll below can read it every second without retriggering the effect.
+  const lastUpdateRef = useRef<number>(Date.now());
+  const [isOffline, setIsOffline] = useState(false);
 
   useEffect(() => {
-    const id = setInterval(() => {
-      const { state, reading } = tick(house, { ...engineRef.current, on: onRef.current });
-      engineRef.current = state;
-      setReading(reading);
-    }, TICK_MS);
-    return () => clearInterval(id);
-  }, [house]);
+    const telemetryTopic = `houses/${house.id}/telemetry`;
+    lastUpdateRef.current = Date.now();
 
-  // the charge controller cutting power should visibly cut the switches too
-  useEffect(() => {
-    if (reading?.cutoff) setOn(new Set());
-  }, [reading?.cutoff]);
+    const client = mqtt.connect(MQTT_WS_URL);
+    clientRef.current = client;
 
-  const toggle = (id: string) =>
+    client.on("connect", () => {
+      client.subscribe(telemetryTopic);
+    });
+
+    client.on("message", (topic, message) => {
+      if (topic !== telemetryTopic) return;
+      const payload: TelemetryPayload = JSON.parse(message.toString());
+      setReading(payload);
+      lastUpdateRef.current = payload.timestamp;
+      setIsOffline(false);
+    });
+
+    const staleCheck = setInterval(() => {
+      setIsOffline(Date.now() - lastUpdateRef.current > OFFLINE_THRESHOLD_MS);
+    }, 1000);
+
+    return () => {
+      clearInterval(staleCheck);
+      client.end(true);
+    };
+  }, [house.id]);
+
+  const toggle = (id: string) => {
+    const action: CommandPayload["action"] = on.has(id) ? "OFF" : "ON";
+
+    // Only the client that flips a switch knows which appliance it touched —
+    // a real inverter only reports aggregate load, not per-appliance identity —
+    // so `on` is owned here, not synced back from telemetry.
     setOn((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (action === "ON") next.add(id);
+      else next.delete(id);
       return next;
     });
+
+    const payload: CommandPayload = { applianceId: id, action };
+    clientRef.current?.publish(`houses/${house.id}/command`, JSON.stringify(payload));
+  };
 
   return (
     <Box
@@ -204,6 +227,8 @@ export default function HouseView({ house }: { house: HouseConfig }) {
           gridTemplateColumns: { xs: "1fr", md: "1.3fr 1fr" },
           gap: 3.25,
           alignItems: "start",
+          opacity: isOffline ? 0.55 : 1,
+          transition: "opacity .4s ease",
         }}
       >
         <Box
@@ -255,7 +280,7 @@ export default function HouseView({ house }: { house: HouseConfig }) {
               </Stack>
               <Stack direction="row" sx={{ flexWrap: "wrap", gap: 1.25 }}>
                 {r.appliances.map((a) => {
-                  const live = on.has(a.id);
+                  const live = on.has(a.id) && !reading?.cutoff;
                   return (
                     <RockerButton
                       key={a.id}
@@ -325,7 +350,20 @@ export default function HouseView({ house }: { house: HouseConfig }) {
                 sx={{ justifyContent: "space-between", fontSize: 10, letterSpacing: "0.1em", opacity: 0.8 }}
               >
                 <span>{reading ? clock(reading.hour) : "--:--"}</span>
-                <span>{reading?.cutoff ? "CUT OFF" : reading && reading.netW > 0 ? "CHARGING" : reading ? "DISCHARGING" : ""}</span>
+                <Box
+                  component="span"
+                  sx={isOffline ? { animation: `${blink} 1s ease-in-out infinite`, color: colors.amber } : undefined}
+                >
+                  {isOffline
+                    ? "OFFLINE"
+                    : reading?.cutoff
+                      ? "CUT OFF"
+                      : reading && reading.netW > 0
+                        ? "CHARGING"
+                        : reading
+                          ? "DISCHARGING"
+                          : ""}
+                </Box>
               </Stack>
 
               <Stack direction="row" sx={{ alignItems: "baseline", gap: 0.5, my: "6px 10px" }}>

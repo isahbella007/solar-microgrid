@@ -1,5 +1,4 @@
-import { getHouseById } from "@/houses/config";
-import { clock, tick, SIM_MINUTES_PER_TICK, type HouseState } from "./simulate";
+import { clock, getHouseById, tick, SIM_MINUTES_PER_TICK, type HouseState } from "@solar-microgrid/shared";
 
 const house = getHouseById("musa");
 if (!house) throw new Error("musa house not found in config");
